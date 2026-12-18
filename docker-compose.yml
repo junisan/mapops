@@ -8,6 +8,15 @@ services:
     image: mediagis/nominatim:5.3
     container_name: nominatim
     restart: unless-stopped
+    # Hardening: the image starts as root (useradd, Postgres, sudo to the
+    # nominatim user), so it keeps only what start.sh needs. Tested with an
+    # existing database: without any one of these it does not start, or (KILL)
+    # it cannot stop gunicorn cleanly. AUDIT_WRITE only silences sudo's
+    # "unable to send audit message". NET_RAW and the rest of Docker's
+    # defaults are gone. A first import (init.sh) was not tested this way.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, AUDIT_WRITE]
+    security_opt: [no-new-privileges:true]
     environment:
       # /data is not mounted: imports happen in the importer. The image's
       # config.sh requires the variable on every start even when unused.
@@ -37,6 +46,9 @@ services:
     container_name: photon
     restart: unless-stopped
     user: "${UID:-1000}:${GID:-1000}"
+    # Hardening: runs as a regular user and needs no capabilities.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     ports:
       - "127.0.0.1:${PHOTON_PORT:-17071}:2322"  # API
     volumes:
@@ -79,6 +91,10 @@ services:
       XMS: 1g  # start RAM assigned to java
       XMX: 8g  # max RAM assigned to java. Rule of Thumb: <PBF-size> * <profiles> * 2
       ADDITIONAL_JAVA_OPTS: ""  # further options you want to pass to the java command
+
+    # Hardening: runs as a regular user and needs no capabilities.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
 
     mem_limit: 10g  # XMX plus off-heap headroom; keeps an ORS OOM from taking down the host
     healthcheck:
