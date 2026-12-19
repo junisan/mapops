@@ -7,7 +7,7 @@ services:
   nominatim:
     image: mediagis/nominatim:5.3
     container_name: nominatim
-    restart: unless-stopped
+    restart: always
     # Hardening: the image starts as root (useradd, Postgres, sudo to the
     # nominatim user), so it keeps only what start.sh needs. Tested with an
     # existing database: without any one of these it does not start, or (KILL)
@@ -44,7 +44,7 @@ services:
   photon:
     image: ghcr.io/junisan/photon:1.3.0
     container_name: photon
-    restart: unless-stopped
+    restart: always
     user: "${UID:-1000}:${GID:-1000}"
     # Hardening: runs as a regular user and needs no capabilities.
     cap_drop: [ALL]
@@ -70,7 +70,7 @@ services:
   ors:
     image: openrouteservice/openrouteservice:v9.10.0
     container_name: ors
-    restart: unless-stopped
+    restart: always
     ports:
       - "127.0.0.1:${ORS_PORT:-17072}:8082"  # Expose the ORS API
       - "127.0.0.1:${ORS_MONITOR_PORT:-17073}:9001"  # Expose additional port for monitoring (optional)
