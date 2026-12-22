@@ -28,6 +28,25 @@
       "description": "Photon: Renovate cannot update PHOTON_SHA256, so CI fails on this PR until it is changed by hand",
       "matchPackageNames": ["komoot/photon"],
       "prBodyNotes": ["Before merging: set `PHOTON_SHA256` in importer/Dockerfile to the digest of the jar in the release, and the image tag to `<version>-1` in both compose files. Check whether the new version needs a reimport."]
+    },
+    {
+      "description": "Web app: everything together and four times a year. Renovate cannot compile it, so CI fails on this PR until web/dist is rebuilt by hand. Security fixes do not wait for the schedule",
+      "matchFileNames": ["web/**"],
+      "groupName": "web app",
+      "schedule": ["* * 1-7 1,4,7,10 *"],
+      "prBodyNotes": ["Before merging: on this branch, run `npm ci --ignore-scripts && npm run build` in web/, try the app, and commit web/dist. If web/dist does not change, there is nothing to commit."]
+    },
+    {
+      "description": "Node only compiles the web app: same group and pace, and only its LTS line",
+      "matchPackageNames": ["node", "@types/node"],
+      "groupName": "web app",
+      "schedule": ["* * 1-7 1,4,7,10 *"],
+      "allowedVersions": "/^24\\./"
+    },
+    {
+      "description": "vue-tsc does not work with TypeScript 7, which no longer has the JavaScript API it needs",
+      "matchPackageNames": ["typescript"],
+      "allowedVersions": "<7"
     }
   ],
   "customManagers": [
@@ -50,7 +69,7 @@
       "customType": "regex",
       "description": "Images used by the workflows and by the commands in monitoring/README.md",
       "managerFilePatterns": ["/^\\.github\\/.+\\.(yml|sh)$/", "/^monitoring\\/README\\.md$/"],
-      "matchStrings": ["(?<depName>prom\\/[a-z-]+|busybox):(?<currentValue>v?\\d[\\w.-]*)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
+      "matchStrings": ["(?<depName>prom\\/[a-z-]+|busybox|node):(?<currentValue>v?\\d[\\w.-]*)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
       "datasourceTemplate": "docker"
     }
   ]
