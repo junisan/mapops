@@ -1,12 +1,13 @@
-#https://github.com/GIScience/openrouteservice/blob/releases/v9.1.2/ors-config.yml
-
+# All the options: example-ors-config.yml, in this directory
 ors:
   engine:
     profile_default:
       build:
         source_file: /home/ors/files/map.osm.pbf
-      parameters:
-        elevation: false
+      service:
+        # Conditions written by the caller and compiled on the server: leave
+        # them off unless you need them
+        allow_custom_models: false
     profiles:
       driving-car:
         enabled: true
