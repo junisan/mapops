@@ -1,0 +1,167 @@
+# MapOps alert rules. What each alert means and what to do: README.md.
+#
+# They need the blackbox probes of prometheus.example.yml (job="mapops", labels
+# service and probe). Everything else is optional: a rule whose metric does not
+# exist stays quiet.
+#   mapops_*     written by mapops.sh when MAPOPS_METRICS_DIR is set
+#   container_*  cAdvisor
+#
+# Several installations in one Prometheus (a builder and a serving node): add
+# the same mapops_node label to the probes, the node_exporter and the cAdvisor
+# of each one, so that a maintenance window only silences its own node. With a
+# single installation the label is not needed.
+
+groups:
+  # One group on purpose: its rules run in order, and mapops:maintenance has to
+  # be up to date when the service alerts read it.
+  - name: mapops
+    rules:
+      # Seconds since the running operation started; no series when idle.
+      # abs(): a start in the future (clock jump) must not look recent forever.
+      - record: mapops:operation_age_seconds
+        expr: |
+          (mapops_operation_in_progress == 1)
+            * ignoring (operation) group_left () abs(time() - mapops_operation_start_timestamp_seconds)
+
+      # THRESHOLD: hours an operation may take. 1 when it is over, 0 when not.
+      # Over it the operation counts as stuck AND stops silencing the service
+      # alerts. Raise it if your import really takes longer.
+      - record: mapops:operation_overdue
+        expr: |
+          mapops:operation_age_seconds{operation=~"import|update"} > bool 48 * 3600
+            or mapops:operation_age_seconds{operation!~"import|update"} > bool 12 * 3600
+
+      # Exists only during a maintenance window. fetch stops no service.
+      - record: mapops:maintenance
+        expr: count by (mapops_node) (mapops:operation_overdue{operation!="fetch"} == 0)
+
+      - alert: MapopsOperationStuck
+        expr: mapops:operation_overdue == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MapOps: {{ $labels.operation }} has not finished in the expected time"
+          description: "It was killed or it hangs. The services may be down, and their alerts are no longer silenced."
+
+      # import, update and restore all replace the data, so a later success of
+      # any of them settles a failure of the others.
+      - alert: MapopsOperationFailed
+        expr: |
+          mapops_last_operation_success == 0
+            unless
+              mapops_last_failure_timestamp_seconds{operation=~"import|update|restore"}
+                < ignoring (operation) group_left ()
+              max without (operation) (mapops_last_success_timestamp_seconds{operation=~"import|update|restore"})
+        labels:
+          severity: critical
+        annotations:
+          summary: "MapOps: the last {{ $labels.operation }} failed"
+          description: "Check its output, fix the cause and run it again."
+
+      # THRESHOLD: 45 days, for a monthly update plus some slack.
+      - alert: MapopsMapStale
+        expr: time() - mapops_map_timestamp_seconds > 45 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "MapOps: the imported map ({{ $labels.map }}) is {{ $value | humanizeDuration }} old"
+          description: "Updates are not running, or they fail."
+
+      # One alert per service, however many of its probes fail.
+      - alert: MapopsServiceDown
+        expr: |
+          count by (mapops_node, service) (probe_success{job="mapops", probe!="long-route"} == 0)
+            unless on (mapops_node) mapops:maintenance
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MapOps: {{ $labels.service }} does not answer correctly"
+          description: "{{ $value }} of its probes fail. See which in probe_success{job=\"mapops\"}."
+
+      # A crash loop, or a service that answers only now and then: every good
+      # probe restarts the 5 minutes above. THRESHOLD: in 30 minutes, over 20 %
+      # of the queries of a probe fail and it changes state 3 times or more. A
+      # restart, or a service that is simply down, changes once or twice. What
+      # happened during a maintenance window does not count.
+      - alert: MapopsServiceUnstable
+        expr: |
+          min by (mapops_node, service) (
+            avg_over_time(probe_success{job="mapops", probe!="long-route"}[30m]) < 0.8
+              and changes(probe_success{job="mapops", probe!="long-route"}[30m]) >= 3
+          )
+            unless on (mapops_node) max_over_time(mapops:maintenance[30m])
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "MapOps: {{ $labels.service }} keeps failing and recovering"
+          description: "Only {{ $value | humanizePercentage }} of the queries of its worst probe worked in the last 30 minutes."
+
+      # The other ORS probes work and the long route does not. If they fail
+      # too, the problem is another one and MapopsServiceDown reports it.
+      - alert: MapopsLongRouteRejected
+        expr: |
+          probe_success{job="mapops", probe="long-route"} == 0
+            unless on (mapops_node) probe_success{job="mapops", service="ors", probe!="long-route"} == 0
+            unless on (mapops_node) mapops:maintenance
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MapOps: ORS answers, but rejects the long route"
+          description: "Check maximum_distance in ors-config.yml."
+
+      # THRESHOLD: 3 s, the median of 15 minutes, so a few spikes do not count.
+      # Probes repeat the same cheap query: this is a floor, not what users see.
+      # A failing probe is not slow, it is down: MapopsServiceDown.
+      - alert: MapopsSlow
+        expr: |
+          quantile_over_time(0.5, probe_duration_seconds{job="mapops", probe!="long-route"}[15m]) > 3
+            and probe_success{job="mapops"} == 1
+            unless on (mapops_node) mapops:maintenance
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MapOps: {{ $labels.service }}/{{ $labels.probe }} is slow"
+          description: "Its median over 15 minutes is {{ $value | humanizeDuration }}."
+
+      # Without these two, a broken blackbox_exporter or a job with another
+      # name would look like a healthy MapOps.
+      - alert: MapopsProbesBroken
+        expr: count by (mapops_node) (up{job="mapops"} == 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MapOps: {{ $value }} probes cannot run, the state of the services is unknown"
+          description: "blackbox_exporter is down, rejects the password or lacks the mapops_ modules."
+
+      - alert: MapopsProbesMissing
+        expr: absent(up{job="mapops"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MapOps: Prometheus has no job called mapops, nothing is being checked"
+
+      # THRESHOLD: 90 % of the container's memory limit. Containers without a
+      # limit (reported as 0) never fire. Only ORS: the memory of the other two
+      # is mostly file cache, which fills any limit without being a problem.
+      - alert: MapopsMemoryHigh
+        expr: |
+          max by (mapops_node, instance) (
+            container_memory_working_set_bytes{name="ors"}
+              / (container_spec_memory_limit_bytes{name="ors"} > 0)
+          ) > 0.9
+            unless on (mapops_node) mapops:maintenance
+        for: 30m
+        labels:
+          severity: warning
+          service: ors
+        annotations:
+          summary: "MapOps: ORS uses {{ $value | humanizePercentage }} of its memory limit"
+          description: "Over the limit the kernel kills it. Raise ORS_XMX and ORS_MEM_LIMIT, or use a smaller map."

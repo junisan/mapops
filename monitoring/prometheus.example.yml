@@ -1,0 +1,55 @@
+# Example for your own prometheus.yml: copy the rule_files entry and the job.
+# Delete the targets of the services your MAPOPS_MODE does not run.
+
+rule_files:
+  - mapops.rules.yml
+
+scrape_configs:
+  # The rules look for job="mapops" and for the labels service and probe: keep
+  # those names. Nothing here is expensive for a healthy service.
+  - job_name: mapops
+    metrics_path: /probe
+    scrape_interval: 1m
+    scrape_timeout: 20s   # above the 15 s of the modules
+    # The password of blackbox_exporter (README.md). The path is relative to
+    # this file.
+    basic_auth:
+      username: prometheus
+      password_file: blackbox_password
+    static_configs:
+      # --- Health: valid for any map ---
+      - targets: ['http://nominatim:8080/status?format=json']
+        labels: { service: nominatim, probe: status, __param_module: mapops_nominatim_status }
+      - targets: ['http://photon:2322/status']
+        labels: { service: photon, probe: status, __param_module: mapops_photon_status }
+      - targets: ['http://ors:8082/ors/v2/health']
+        labels: { service: ors, probe: status, __param_module: mapops_ors_status }
+
+      # --- Real queries: CHANGE THEM ---
+      # The names and coordinates below are in Andorra. Use a place, a point
+      # and a short route INSIDE YOUR OWN MAP, or these probes always fail.
+      # Mind the order: Nominatim takes lat and lon, ORS takes lon,lat.
+      - targets: ['http://nominatim:8080/search?q=Andorra&format=jsonv2&limit=1']
+        labels: { service: nominatim, probe: search, __param_module: mapops_nominatim_result }
+      - targets: ['http://nominatim:8080/reverse?lat=42.5063&lon=1.5218&format=jsonv2']
+        labels: { service: nominatim, probe: reverse, __param_module: mapops_nominatim_result }
+      - targets: ['http://photon:2322/api?q=Andorra&limit=1']
+        labels: { service: photon, probe: search, __param_module: mapops_photon_result }
+      - targets: ['http://ors:8082/ors/v2/directions/driving-car?start=1.5218,42.5063&end=1.5341,42.5100']
+        labels: { service: ors, probe: route, __param_module: mapops_ors_route }
+
+      # --- Long route: only if you raised maximum_distance in ors-config.yml ---
+      # ORS rejects routes over 100 km by default. Use two points of your map
+      # further apart than that. It costs more than the rest, so it runs less
+      # often; keep it under 5m, or Prometheus sees gaps between samples.
+      # - targets: ['http://ors:8082/ors/v2/directions/driving-car?start=LON,LAT&end=LON,LAT']
+      #   labels: { service: ors, probe: long-route, __param_module: mapops_ors_route, __scrape_interval__: 4m }
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      # A readable instance ("ors/route") instead of the whole URL
+      - source_labels: [service, probe]
+        separator: /
+        target_label: instance
+      - target_label: __address__
+        replacement: mapops-blackbox:9115   # your blackbox_exporter

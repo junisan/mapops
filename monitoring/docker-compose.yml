@@ -1,0 +1,55 @@
+# Optional: a blackbox_exporter for those who do not have one. Setup and
+# security notes: README.md.
+#
+# Closed by default: it publishes no port and does not start without a password
+# (web.yml), because whoever can use it can send requests from inside your
+# networks. Prometheus reaches it by joining `mapops-monitoring` and asking for
+# mapops-blackbox:9115.
+name: mapops-monitoring
+
+services:
+  blackbox:
+    image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+    container_name: mapops-blackbox
+    restart: always
+    user: "65534:65534"   # the image runs as root by default
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    # An empty web.yml would mean no password at all, so check it first. It has
+    # to be readable by the user above.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if ! grep -qE '^ +[^ #]+: *["'"'"']?\$$2[aby]\$$' /config/web.yml; then
+          echo "monitoring/web.yml has no password, or uid $$(id -u) cannot read it: see monitoring/README.md" >&2
+          exit 1
+        fi
+        exec /bin/blackbox_exporter --config.file=/config/blackbox.yml --web.config.file=/config/web.yml
+    volumes:
+      - ./blackbox.yml:/config/blackbox.yml:ro
+      # Long form: fail if the file is missing instead of creating a directory
+      - type: bind
+        source: ./web.yml
+        target: /config/web.yml
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+    networks:
+      - mapops
+      - mapops-monitoring
+
+networks:
+  mapops:
+    external: true
+    name: mapops
+  mapops-monitoring:
+    name: mapops-monitoring
