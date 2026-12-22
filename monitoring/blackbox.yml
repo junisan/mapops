@@ -1,0 +1,56 @@
+# blackbox_exporter modules: WHAT counts as a good answer. Which URLs are
+# probed, and how often, lives in the Prometheus config (prometheus.example.yml).
+#
+# A 200 is not enough: a broken service can answer 200 with an empty result
+# (Nominatim even reports a dead database that way), so every module also
+# requires a piece of the body. Already have a blackbox_exporter? Copy these
+# modules into its config: the mapops_ prefix keeps them from clashing.
+
+modules:
+  # --- Health, as each service reports it ---
+  mapops_nominatim_status:
+    prober: http
+    timeout: 15s
+    http: &http
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+      body_size_limit: 10MB
+      fail_if_body_not_matches_regexp: ['"status":\s*0\b']
+
+  mapops_photon_status:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *http
+      fail_if_body_not_matches_regexp: ['"status":\s*"Ok"']
+
+  mapops_ors_status:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *http
+      fail_if_body_not_matches_regexp: ['"status":\s*"ready"']
+
+  # --- Real queries: the service is not only alive, it also answers ---
+  # Nominatim gives up after 10 s with a 503: with 15 s here, the probe sees
+  # that 503 instead of a timeout of its own.
+  mapops_nominatim_result:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *http
+      fail_if_body_not_matches_regexp: ['"place_id":\s*\d']
+
+  mapops_photon_result:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *http
+      fail_if_body_not_matches_regexp: ['"features":\s*\[\s*\{']
+
+  mapops_ors_route:
+    prober: http
+    timeout: 15s
+    http:
+      <<: *http
+      fail_if_body_not_matches_regexp: ['"segments":\s*\[\s*\{']
