@@ -172,6 +172,41 @@ All optional. Variables of the environment win over `.env`. Run `./mapops.sh up`
 
 For anything else, use a `docker-compose.override.yml`. Overrides are respected, but if you move the data of Nominatim or Photon, make the same change in `importer/docker-compose.override.yml`.
 
+## 📱 Web app
+
+`web/` is a small app to use the three services from a browser, above all from a phone: search with Photon and Nominatim and compare them, tap the map to see what is there, and calculate routes, reachable areas and distance matrices. It also shows each request with its answer, ready to edit, send again or copy as `curl`. It is static and already compiled, in `web/dist/`: no container, no Node on the server.
+
+**Serve it** from the same site as the APIs, as `nginx.example.conf` does. Copy the compiled files to a directory of their own that nginx can read:
+
+```sh
+sudo sh -c 'umask 022; mkdir -p /srv/www/mapops-web'
+sudo rsync -rtp --chmod=D755,F644 web/dist/ /srv/www/mapops-web/
+```
+
+- To update them, repeat the second command with `--exclude=/config.json`, which keeps your settings. The old files that stay in `assets/` do no harm. Think twice before adding `--delete`: with a wrong destination, such as `/srv/www/`, it deletes the other sites there.
+- `umask` and `-p --chmod` matter if your system creates private files (umask 077): without them nginx could not read the copies. Its user (`www-data` or `nginx`) also has to be able to enter every directory above them. That is why it is better to copy the files than to serve them from the checkout: do not loosen the permissions of a home directory for this.
+- To serve it under a path such as `/map/`, follow the comment in the nginx example. The slash at the end of both `location` and `alias` is a matter of security: without the first one, nginx also gives out what is beside the directory.
+
+> **The app has no login.** It is as open as the site that serves it, and so are the APIs behind it. The nginx example only lets in private address ranges, and that list covers the app too.
+
+**Settings (optional)**, in the `config.json` next to `index.html`; reload the page to apply them. If a value is not valid, the app ignores it and says so in *Services* (the button on the map). If the whole file cannot be read, there is no background map either.
+
+| Key | Purpose |
+|---|---|
+| `api.ors`, `api.nominatim`, `api.photon` | Path of each API on this same site |
+| `tiles.url`, `tiles.maxZoom` | Server of the background map, with `{z}`, `{x}` and `{y}` (and `{s}` or `{r}` if it uses them): HTTPS, or a path of this site |
+| `tiles.attribution`, `tiles.attributionUrl` | The credit that server requires: plain text, and its link |
+| `tiles` | `null` for no background map |
+| `view` | Where the map starts the first time, such as `{"lat": 42.5, "lon": 1.5, "zoom": 11}` |
+
+With another tile server, change its address in the `Content-Security-Policy` of nginx too, or the browser will block it.
+
+**Privacy.** The background map comes from OpenStreetMap: its servers see the visitor's IP address, the address of your site (without the path) and the area on screen. They do not see searches, routes or anything else that goes to the APIs. Their [usage policy](https://operations.osmfoundation.org/policies/tiles/) is meant for light use; for more, or to keep that traffic at home, use another server or none. There are no cookies or statistics: the browser only keeps the last map view, the geocoder and the profile. "My location" needs HTTPS (or localhost).
+
+**Browsers:** Safari or iOS 16, Chrome 108, Firefox 115, or later.
+
+**Change it.** With Node 24, in `web/`: `npm ci --ignore-scripts`, then `npm run dev` to try it against the services of this machine, and `npm run check`, `npm test` and `npm run build`. Commit `web/dist` together with the sources: CI compiles them again and fails if the result is not identical.
+
 ## 🔒 Security
 
 - **The services have no authentication.** Never expose their ports directly, neither to the Internet nor to a network you do not trust. They are published on `127.0.0.1` only: keep it that way.
@@ -275,7 +310,7 @@ ORS moves from v9 to v10, which **cannot read the old graphs**: routing is down 
 - `UID` and `GID` in `.env` are now `PHOTON_UID` and `PHOTON_GID`.
 - `ORS_MONITOR_PORT` (17073) is gone, and Postgres can no longer be reached from the `mapops` network.
 - `importer/vars.env`: the next import refuses the example password, or two different ones.
-- If you use the nginx example, compare your copy with the new one: it now lets through only a list of ORS endpoints.
+- If you use the nginx example, compare your copy with the new one: it now lets through only a list of ORS endpoints, and serves the [web app](#-web-app).
 
 **3. Rebuild the graphs, then update the rest**
 
