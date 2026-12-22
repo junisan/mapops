@@ -1,14 +1,26 @@
 # Import compose (ephemeral). Not used directly day to day: ../mapops.sh
 # orchestrates it (import/update). Paths are relative to this directory.
+# It uses its own default network, not `mapops`: here Postgres accepts
+# connections from outside its container (photon-importer reads from it).
 name: mapops-import
 
 services:
   nominatim-importer:
-    image: mediagis/nominatim:5.3
+    image: mediagis/nominatim:5.3.3
     container_name: nominatim-importer
-    expose:
-      - "5432"
     env_file: "vars.env"
+    environment:
+      # Drops the tables only needed for replication, which MapOps does not
+      # use (it reimports): a smaller database
+      FREEZE: "true"
+    # Same capabilities as in ../docker-compose.yml: enough for a full import
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, AUDIT_WRITE]
+    security_opt: [no-new-privileges:true]
+    # Postgres shares memory between parallel workers through /dev/shm, and
+    # Docker's default 64MB is too small to build indexes on a country
+    shm_size: 1g
+    stop_grace_period: 2m
     volumes:
       - ../nominatim-data:/var/lib/postgresql/16/main
       - ../maps:/data:ro
@@ -21,29 +33,25 @@ services:
       timeout: 5s
       retries: 4320
       start_period: 12h
-    networks:
-      - mapops
 
   photon-importer:
-    image: ghcr.io/junisan/photon:1.3.0
+    # <Photon version>-<packaging revision>. Bump the revision when anything
+    # else in importer/ changes the image, here and in ../docker-compose.yml:
+    # publish.yml takes the tag from this line.
+    image: ghcr.io/junisan/photon:1.3.0-1
     build:
       context: .
-      args:
-        PHOTON_VERSION: 1.3.0
     command: "import"
     container_name: photon-importer
     env_file: "vars.env"
-    user: "${UID:-1000}:${GID:-1000}"
+    user: "${PHOTON_UID:-1000}:${PHOTON_GID:-1000}"
+    stop_grace_period: 1m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: ["/tmp:exec,size=512m"]
     depends_on:
       nominatim-importer:
         condition: service_healthy
     volumes:
       - ../photon-data:/photon
-    networks:
-      - mapops
-
-networks:
-  # Created by the production compose (or by mapops.sh when missing)
-  mapops:
-    external: true
-    name: mapops

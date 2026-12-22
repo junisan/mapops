@@ -1,32 +1,68 @@
 # Host ports use an uncommon range (17070+) so they never clash with other
-# stacks; override them in a .env file (NOMINATIM_PORT, PHOTON_PORT, ORS_PORT,
-# ORS_MONITOR_PORT). Other applications normally do not use these ports: they
-# reach the containers through the `mapops` docker network or through nginx.
+# stacks; override them in a .env file (NOMINATIM_PORT, PHOTON_PORT, ORS_PORT).
+# Other applications normally do not use these ports: they reach the containers
+# through the `mapops` docker network or through nginx.
+#
+# Every container on the `mapops` network can reach every port the others
+# listen on, published or not. The services have no authentication, so only
+# their APIs may listen beyond loopback (see nominatim and ors below).
+#
+# pids_limit only stops a runaway: a normal deployment stays far below it.
+# nominatim and photon have no memory limit on purpose: their needs grow with
+# the map, and a limit also caps the page cache that keeps them fast. Set one
+# in docker-compose.override.yml if the host is shared.
 services:
   #https://github.com/mediagis/nominatim-docker
   nominatim:
-    image: mediagis/nominatim:5.3
+    image: mediagis/nominatim:5.3.3
     container_name: nominatim
     restart: always
+    # The image makes Postgres listen on every interface, but the API talks to
+    # it through a unix socket: in production nobody else needs it. The last
+    # value in postgresql.conf wins (a conf.d file is read before the image's
+    # own line). The grep avoids adding it again on every restart, and the exec
+    # leaves start.sh as PID 1, where it gets the stop signal.
+    command:
+      - bash
+      - -ec
+      - |
+        conf=/etc/postgresql/16/main/postgresql.conf
+        line="listen_addresses = 'localhost'"
+        grep -qxF "$$line" "$$conf" || printf '\n%s\n' "$$line" >> "$$conf"
+        # Left behind by the previous stop. If another process has that PID now,
+        # gunicorn refuses to start and the API stays down until a recreate
+        rm -f /tmp/gunicorn.pid
+        # A stop in the first seconds, before start.sh knows this PID, would run
+        # "kill 0": that signals start.sh itself, which stops again, endlessly
+        sed -i 's/^tailpid=0$$/tailpid=/' /app/start.sh
+        exec /app/start.sh
+    # Time for Postgres to write its checkpoint: killed halfway, it needs crash
+    # recovery on the next start
+    stop_grace_period: 2m
     # Hardening: the image starts as root (useradd, Postgres, sudo to the
     # nominatim user), so it keeps only what start.sh needs. Tested with an
     # existing database: without any one of these it does not start, or (KILL)
     # it cannot stop gunicorn cleanly. AUDIT_WRITE only silences sudo's
     # "unable to send audit message". NET_RAW and the rest of Docker's
-    # defaults are gone. A first import (init.sh) was not tested this way.
+    # defaults are gone.
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, AUDIT_WRITE]
     security_opt: [no-new-privileges:true]
+    pids_limit: 4096
     environment:
       # /data is not mounted: imports happen in the importer. The image's
       # config.sh requires the variable on every start even when unused.
       PBF_PATH: "/data/map.osm.pbf"
-    expose:
-      - "5432"                  # Postgres
+      # Set them in .env to change the image's defaults (2GB and 24GB). The
+      # first is memory taken; the second only tells the query planner how much
+      # the system is likely to cache, about 3/4 of the RAM.
+      POSTGRES_SHARED_BUFFERS: ${POSTGRES_SHARED_BUFFERS:-}
+      POSTGRES_EFFECTIVE_CACHE_SIZE: ${POSTGRES_EFFECTIVE_CACHE_SIZE:-}
     ports:
       - "127.0.0.1:${NOMINATIM_PORT:-17070}:8080"   # API
     volumes:
       - ./nominatim-data:/var/lib/postgresql/16/main
+      - ./nominatim/postgres.conf:/etc/postgresql/16/main/conf.d/zz-mapops.conf:ro
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:8080/status"]
       interval: 30s
@@ -42,13 +78,25 @@ services:
       - mapops
 
   photon:
-    image: ghcr.io/junisan/photon:1.3.0
+    image: ghcr.io/junisan/photon:1.3.0-1
     container_name: photon
     restart: always
-    user: "${UID:-1000}:${GID:-1000}"
+    # Owner of photon-data. Not UID/GID: shells define UID without exporting it
+    user: "${PHOTON_UID:-1000}:${PHOTON_GID:-1000}"
+    environment:
+      # Max heap. The index is read through the page cache, outside the heap,
+      # so 2g suits country-size data; raise it in .env for larger maps.
+      PHOTON_XMX: ${PHOTON_XMX:-2g}
+    # Time for OpenSearch to close its index
+    stop_grace_period: 1m
     # Hardening: runs as a regular user and needs no capabilities.
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    read_only: true
+    # OpenSearch unpacks a native library there and loads it. With a size,
+    # because it is host memory and photon has no memory limit
+    tmpfs: ["/tmp:exec,size=64m"]
+    pids_limit: 4096
     ports:
       - "127.0.0.1:${PHOTON_PORT:-17071}:2322"  # API
     volumes:
@@ -68,16 +116,18 @@ services:
       - mapops
 
   ors:
-    image: openrouteservice/openrouteservice:v9.10.0
+    image: openrouteservice/openrouteservice:v10.2.0
     container_name: ors
     restart: always
     ports:
       - "127.0.0.1:${ORS_PORT:-17072}:8082"  # Expose the ORS API
-      - "127.0.0.1:${ORS_MONITOR_PORT:-17073}:9001"  # Expose additional port for monitoring (optional)
 
-    user: "1000:1000" # Run "mkdir -p ors/config ors/elevation_cache ors/graphs ors/logs && sudo chown -R 1000:1000 ors" before starting the container!
+    user: "1000:1000" # Owner of ors/graphs, ors/elevation_cache and ors/logs (see readme.md)
     volumes:
-      - ./ors/config:/home/ors/config
+      # Read-only: ORS does not need to change its configuration. The entrypoint
+      # tries to refresh the examples there and warns that it cannot: harmless.
+      # Without ors-config.yml, ORS exits with "ORS config file not found"
+      - ./ors/config:/home/ors/config:ro
       - ./ors/graphs:/home/ors/graphs
       - ./ors/elevation_cache:/home/ors/elevation_cache
       - ./ors/logs:/home/ors/logs
@@ -85,18 +135,36 @@ services:
 
     environment:
       REBUILD_GRAPHS: ${REBUILD_GRAPHS:-False}  # Set to True to rebuild graphs on container start.
-      CONTAINER_LOG_LEVEL: WARNING  # Log level for the container. Possible values: DEBUG, INFO, WARNING, ERROR, CRITICAL
+      CONTAINER_LOG_LEVEL: WARN  # Log level of the entrypoint. Possible values: DEBUG, INFO, WARN, ERROR, CRITICAL
       #ORS_CONFIG_LOCATION: /home/ors/config/my-ors-config.yml  # Location of your ORS configuration file in the docker container
 
-      XMS: 1g  # start RAM assigned to java
-      XMX: 8g  # max RAM assigned to java. Rule of Thumb: <PBF-size> * <profiles> * 2
+      # Java heap at start and at most; change them in .env (ORS_XMS, ORS_XMX).
+      # Building the graphs needs more than serving them: rule of thumb for the
+      # build, <PBF-size> * <profiles> * 2. For serving a country with one
+      # profile 5g is enough. At 4g or less add -XX:G1HeapRegionSize=4m to
+      # ADDITIONAL_JAVA_OPTS: with the smaller regions Java picks by itself,
+      # the 1MB blocks of the graph take twice their size.
+      XMS: ${ORS_XMS:-1g}
+      XMX: ${ORS_XMX:-8g}
       ADDITIONAL_JAVA_OPTS: ""  # further options you want to pass to the java command
+      # The entrypoint always opens JMX on port 9001 without authentication,
+      # which amounts to running code in the container: keep it on loopback.
+      ADDITIONAL_CATALINA_OPTS: "-Dcom.sun.management.jmxremote.host=127.0.0.1"
 
     # Hardening: runs as a regular user and needs no capabilities.
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /home/ors:uid=1000,gid=1000,mode=0755  # the entrypoint wants to own its home
+    pids_limit: 4096
 
-    mem_limit: 10g  # XMX plus off-heap headroom; keeps an ORS OOM from taking down the host
+    # XMX plus about 2g off the heap: keeps an ORS OOM from taking down the
+    # host. The same value for memory plus swap means no swap, which would
+    # make Java crawl instead of failing.
+    mem_limit: ${ORS_MEM_LIMIT:-10g}
+    memswap_limit: ${ORS_MEM_LIMIT:-10g}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8082/ors/v2/health"]
       interval: 30s
