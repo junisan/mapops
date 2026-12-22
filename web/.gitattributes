@@ -1,0 +1,2 @@
+# Compiled: the same bytes on every system, and folded in the diffs of GitHub
+dist/** -text linguist-generated

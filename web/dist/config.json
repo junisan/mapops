@@ -1,0 +1,14 @@
+{
+  "api": {
+    "ors": "/ors",
+    "nominatim": "/nominatim",
+    "photon": "/photon"
+  },
+  "tiles": {
+    "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "attribution": "© OpenStreetMap contributors",
+    "attributionUrl": "https://www.openstreetmap.org/copyright",
+    "maxZoom": 19
+  },
+  "view": null
+}
