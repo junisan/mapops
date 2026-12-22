@@ -1,9 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "packageRules": [
     {
-      "description": "ghcr.io/junisan/photon is our own image built from importer/ (the Photon version is bumped by hand: ARG PHOTON_VERSION + sha256)",
+      "description": "Our own image, built from importer/: its tag is bumped by hand",
       "matchPackageNames": ["ghcr.io/junisan/photon"],
       "enabled": false
     },
@@ -11,16 +11,47 @@
       "description": "Group docker image updates",
       "matchDatasources": ["docker"],
       "groupName": "docker images"
+    },
+    {
+      "description": "ORS: a new graph version means rebuilding the graphs, so it goes in a PR of its own",
+      "matchPackageNames": ["openrouteservice/openrouteservice"],
+      "groupName": "openrouteservice",
+      "prBodyNotes": ["Check the changelog for a `graphVersion` change: if there is one, deploying this needs `./mapops.sh import --ors-only`. Refresh the example files in ors/config/ too."]
+    },
+    {
+      "description": "Nominatim: a new version may need a database migration or a reimport, so it goes in a PR of its own",
+      "matchPackageNames": ["mediagis/nominatim"],
+      "groupName": "nominatim",
+      "prBodyNotes": ["Check the migration notes of Nominatim: `./mapops.sh` does not migrate an existing database."]
+    },
+    {
+      "description": "Photon: Renovate cannot update PHOTON_SHA256, so CI fails on this PR until it is changed by hand",
+      "matchPackageNames": ["komoot/photon"],
+      "prBodyNotes": ["Before merging: set `PHOTON_SHA256` in importer/Dockerfile to the digest of the jar in the release, and the image tag to `<version>-1` in both compose files. Check whether the new version needs a reimport."]
     }
   ],
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Photon releases (ARG PHOTON_VERSION in importer/Dockerfile); when bumping, also update PHOTON_SHA256 with the release digest",
+      "description": "Photon releases (ARG PHOTON_VERSION in importer/Dockerfile)",
       "managerFilePatterns": ["/^importer\\/Dockerfile$/"],
-      "matchStrings": ["ARG PHOTON_VERSION=(?<currentValue>.*)"],
+      "matchStrings": ["ARG PHOTON_VERSION=(?<currentValue>\\S+)"],
       "depNameTemplate": "komoot/photon",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Helper images in mapops.sh, as VARIABLE_IMAGE=\"name:tag@sha256:...\"",
+      "managerFilePatterns": ["/^mapops\\.sh$/"],
+      "matchStrings": ["_IMAGE=\"(?<depName>[^:\"\\s]+):(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Images used by the workflows and by the commands in monitoring/README.md",
+      "managerFilePatterns": ["/^\\.github\\/.+\\.(yml|sh)$/", "/^monitoring\\/README\\.md$/"],
+      "matchStrings": ["(?<depName>prom\\/[a-z-]+|busybox):(?<currentValue>v?\\d[\\w.-]*)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"],
+      "datasourceTemplate": "docker"
     }
   ]
 }
