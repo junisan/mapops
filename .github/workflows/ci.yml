@@ -65,6 +65,32 @@ jobs:
           docker run --rm --network none --user 65534 -v "$PWD:/m:ro" --entrypoint /bin/blackbox_exporter \
             "$blackbox" --config.file=/m/blackbox.yml --config.check
 
+  web:
+    # Not in the monthly rebuild of publish.yml: npm being down must not stop the
+    # security patches of Photon, which do not contain the web app
+    if: github.event.schedule != '0 5 3 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_IMAGE: node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Types, tests and build of the web app
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/web:/web" -w /web "$NODE_IMAGE" \
+            sh -ec 'npm ci --ignore-scripts; npm run check; npm test; npm run build'
+
+      # People serve web/dist as it is: it must be what these sources give
+      - name: The compiled files in the repository are up to date
+        run: |
+          changes="$(git status --porcelain -- web/dist)"
+          if [ -n "$changes" ]; then
+            echo "$changes"
+            echo "::error::web/dist is not the build of web/. Run 'npm ci --ignore-scripts && npm run build' in web/ and commit web/dist"
+            exit 1
+          fi
+
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 90
