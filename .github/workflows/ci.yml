@@ -4,18 +4,26 @@ on:
   push:
     branches: [master]
   pull_request:
+  # publish.yml runs these same checks before it publishes anything
+  workflow_call:
   schedule:
     # Weekly: catches external rot (release assets, base images) without a push
     - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
 
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: shellcheck mapops.sh
-        run: shellcheck mapops.sh
+      - name: shellcheck
+        run: shellcheck mapops.sh tests/*.sh .github/*.sh
+
+      - name: Tests of mapops.sh (with a fake docker)
+        run: ./tests/mapops_test.sh
 
       - name: Validate production compose
         run: docker compose -f docker-compose.yml config --quiet
@@ -25,55 +33,101 @@ jobs:
           cp importer/vars.env.example importer/vars.env
           docker compose -f importer/docker-compose.yml config --quiet
 
+      - name: The line of start.sh that docker-compose.yml patches still exists
+        run: |
+          image="$(sed -n 's|.*image: \(mediagis/nominatim:.*\)|\1|p' docker-compose.yml)"
+          docker run --rm --network none --entrypoint grep "$image" -qx 'tailpid=0' /app/start.sh
+
+      - name: The Photon tag is the same everywhere
+        run: |
+          tags="$(sed -n 's|.*image: ghcr.io/junisan/photon:||p' docker-compose.yml importer/docker-compose.yml)"
+          version="$(sed -n 's/^ARG PHOTON_VERSION=//p' importer/Dockerfile)"
+          echo "tags: $tags; Photon $version"
+          [ "$(sort -u <<< "$tags" | wc -l)" -eq 1 ]
+          [[ "$tags" == "$version"-* ]]
+
       - name: Build the Photon image (verifies the jar sha256 and compiles the launcher)
         run: docker build importer/
 
+      - name: Alert rules, probes and dashboard
+        working-directory: monitoring
+        env:
+          PROMETHEUS_IMAGE: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+        run: |
+          promtool() { docker run --rm --network none -v "$PWD:/m:ro" -w /m --entrypoint promtool "$PROMETHEUS_IMAGE" "$@"; }
+          promtool check rules --lint=all --lint-fatal mapops.rules.yml
+          promtool check config prometheus.example.yml
+          promtool test rules mapops.rules.test.yml
+          jq empty grafana-dashboard.json
+          docker compose config --quiet
+          # The very image that the compose file pins
+          blackbox="$(docker compose config --images)"
+          docker run --rm --network none --user 65534 -v "$PWD:/m:ro" --entrypoint /bin/blackbox_exporter \
+            "$blackbox" --config.file=/m/blackbox.yml --config.check
+
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     needs: validate
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Prepare configuration
         run: |
-          cp importer/vars.env.example importer/vars.env
+          sed "s/CHANGE_ME/$(openssl rand -hex 16)/" importer/vars.env.example > importer/vars.env
           cp ors/config/ors-config.min.yml ors/config/ors-config.yml
           sudo chown -R 1000:1000 ors
-          docker network create --attachable mapops
+          # MAPOPS_BUILD: test this commit's Photon image, not the published
+          # one. The timeouts (in seconds) make a hang fail soon
+          printf '%s\n' MAPOPS_BUILD=1 "PHOTON_UID=$(id -u)" "PHOTON_GID=$(id -g)" \
+            MAPOPS_ORS_TIMEOUT=900 MAPOPS_READY_TIMEOUT=600 > .env
 
       - name: Fetch a small extract (Andorra)
         run: ./mapops.sh fetch europe/andorra
 
       - name: Full unattended import (Nominatim -> Photon -> ORS graphs)
-        run: env UID=$(id -u) GID=$(id -g) ./mapops.sh import -y
+        run: ./mapops.sh import -y
 
-      - name: Smoke tests (the same calls our consumers make)
-        # Each check retries for up to a minute (right after the import the
-        # services are still warming up: /status turns healthy before every
-        # gunicorn worker can serve a real query) and dumps the last response
-        # on failure so a red run carries its own diagnosis.
+      - name: Smoke tests
+        run: .github/smoke.sh
+
+      - name: Restart with existing data
         run: |
-          check() {
-            local url="$1" pattern="$2" data="${3:-}" i resp=""
-            for i in $(seq 1 12); do
-              if [ -n "$data" ]; then
-                resp="$(curl -sS -X POST -H 'Content-Type: application/json' -d "$data" "$url" 2>&1)" || true
-              else
-                resp="$(curl -sS -H 'Accept-Language: es' "$url" 2>&1)" || true
-              fi
-              if echo "$resp" | grep -q "$pattern"; then echo "OK: $url"; return 0; fi
-              sleep 5
-            done
-            echo "FAILED: $url (pattern: $pattern)"
-            echo "last response: $(echo "$resp" | head -c 1000)"
-            return 1
-          }
-          check "http://localhost:17070/search?q=Andorra&format=json&limit=5&addressdetails=1" display_name
-          check "http://localhost:17070/reverse?lat=42.5063&lon=1.5218&format=json&addressdetails=1" display_name
-          check "http://localhost:17071/api?q=Meritxell&lang=es&limit=5" features
-          check "http://localhost:17072/ors/v2/health" ready
-          check "http://localhost:17072/ors/v2/directions/driving-car" routes '{"coordinates":[[1.5218,42.5063],[1.5341,42.5100]]}'
+          docker restart nominatim photon ors
+          .github/smoke.sh
+
+      - name: Pack and restore
+        run: |
+          ./mapops.sh pack "$RUNNER_TEMP/bundle"
+          ./mapops.sh restore "$RUNNER_TEMP/bundle" -y
+          .github/smoke.sh
+
+      - name: Monitoring probes against the real services
+        working-directory: monitoring
+        run: |
+          # As in monitoring/README.md, with a throwaway password
+          openssl rand -hex 32 > blackbox_password
+          hash="$(docker run --rm -i httpd:2-alpine htpasswd -niB prometheus < blackbox_password | cut -d: -f2)"
+          printf 'basic_auth_users:\n  prometheus: %s\n' "$hash" > web.yml
+          docker compose up -d
+          sleep 5
+          ip="$(docker inspect -f '{{(index .NetworkSettings.Networks "mapops-monitoring").IPAddress}}' mapops-blackbox)"
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$ip:9115/metrics")" = 401 ]
+          # Every target of the example, with its module
+          yq -r '.scrape_configs[0].static_configs[] | .labels.__param_module + " " + .targets[0]' \
+            prometheus.example.yml > "$RUNNER_TEMP/targets"
+          [ -s "$RUNNER_TEMP/targets" ]
+          failed=0
+          while read -r module target; do
+            result="$(curl -sS -G -u "prometheus:$(cat blackbox_password)" "http://$ip:9115/probe" \
+              --data-urlencode "module=$module" --data-urlencode "target=$target")"
+            if grep -qx 'probe_success 1' <<< "$result"; then echo "OK: $module $target"
+            else echo "FAILED: $module $target"; echo "$result"; failed=1; fi
+          done < "$RUNNER_TEMP/targets"
+          exit "$failed"
 
       - name: Status report
         if: always()
-        run: ./mapops.sh status || true
+        run: |
+          ./mapops.sh status || true
+          for c in nominatim photon ors mapops-blackbox; do echo "== $c"; docker logs --tail 30 "$c" 2>&1 || true; done
