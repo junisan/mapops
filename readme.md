@@ -162,6 +162,7 @@ All optional. Variables of the environment win over `.env`. Run `./mapops.sh up`
 | `POSTGRES_EFFECTIVE_CACHE_SIZE` | `24GB` (image) | Hint for the query planner, it takes no memory: about 3/4 of the RAM, less if other things use it |
 | `ORS_XMS`, `ORS_XMX` | `1g`, `8g` | Java memory of ORS: initial and maximum |
 | `ORS_MEM_LIMIT` | `10g` | Limit of the ORS container: `ORS_XMX` plus about 2g |
+| `NOMINATIM_CPUS`, `PHOTON_CPUS`, `ORS_CPUS` | `0` (no limit) | Processor cores that each service may use, such as `2` or `1.5`: a flood of requests then slows down that service, not the whole host. The one of ORS also applies while it builds its graphs |
 | `MAPOPS_WARM_LIMIT_MB` | 3/4 of the available memory | How much `warm` may load; `0` disables it |
 | `MAPOPS_METRICS_DIR` | unset | Write metrics there. The directory must belong to the user that runs `mapops.sh`, and nobody else may write in it (see [monitoring](./monitoring/README.md)) |
 | `MAPOPS_BUILD` | `0` | `1` builds the Photon image from `importer/` instead of pulling it |
@@ -210,7 +211,7 @@ With another tile server, change its address in the `Content-Security-Policy` of
 ## 🔒 Security
 
 - **The services have no authentication.** Never expose their ports directly, neither to the Internet nor to a network you do not trust. They are published on `127.0.0.1` only: keep it that way.
-- **The `mapops` network is a circle of trust.** Any container in it can use the three APIs without limits. Join only the applications that need them.
+- **The `mapops` network is a circle of trust.** Any container in it can use the three APIs without the limits of the proxy. Join only the applications that need them, and on a shared host set `NOMINATIM_CPUS`, `PHOTON_CPUS` and `ORS_CPUS` in `.env`.
 - **To give access from outside the host, use a proxy.** `nginx.example.conf` has TLS, rate limits, and only these ORS endpoints: `directions`, `matrix`, `isochrones`, `snap`, `match`, `health` and `status`; add any other by hand. It rejects everyone except localhost and the private address ranges: narrow that list to your own networks, and add authentication before opening it any further.
 - **The database password is visible during an import**: in the process list of the host, and in `docker logs nominatim-importer`. Do not share those logs, nor reuse that password elsewhere.
 - **Restore bundles only from nodes you trust.** A bundle contains a whole Postgres database, and restoring somebody else's amounts to running their code. The checksums detect a damaged copy, not a malicious one.

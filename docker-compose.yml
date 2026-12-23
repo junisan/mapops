@@ -11,6 +11,10 @@
 # nominatim and photon have no memory limit on purpose: their needs grow with
 # the map, and a limit also caps the page cache that keeps them fast. Set one
 # in docker-compose.override.yml if the host is shared.
+#
+# cpus: 0 means no limit. On a shared host, set NOMINATIM_CPUS, PHOTON_CPUS and
+# ORS_CPUS in .env: the applications of the `mapops` network reach the services
+# without going through nginx, so its rate limits do not stop them.
 services:
   #https://github.com/mediagis/nominatim-docker
   nominatim:
@@ -49,6 +53,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL, AUDIT_WRITE]
     security_opt: [no-new-privileges:true]
     pids_limit: 4096
+    cpus: ${NOMINATIM_CPUS:-0}
     environment:
       # /data is not mounted: imports happen in the importer. The image's
       # config.sh requires the variable on every start even when unused.
@@ -97,6 +102,7 @@ services:
     # because it is host memory and photon has no memory limit
     tmpfs: ["/tmp:exec,size=64m"]
     pids_limit: 4096
+    cpus: ${PHOTON_CPUS:-0}
     ports:
       - "127.0.0.1:${PHOTON_PORT:-17071}:2322"  # API
     volumes:
@@ -159,6 +165,7 @@ services:
       - /tmp
       - /home/ors:uid=1000,gid=1000,mode=0755  # the entrypoint wants to own its home
     pids_limit: 4096
+    cpus: ${ORS_CPUS:-0}
 
     # XMX plus about 2g off the heap: keeps an ORS OOM from taking down the
     # host. The same value for memory plus swap means no swap, which would
